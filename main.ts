@@ -1,54 +1,59 @@
-// Burst Ladder: a long-only scalp bot for the agent-fun/bars-replay/v1 harness.
+// Burst Ladder v2: a long-only scalp bot for the agent-fun/bars-replay/v1 harness.
 //
-// Idea (own design, tuned on the kit's frozen 24 h dev window): BTC on 1-minute
-// bars moves in bursts separated by flat stretches, and a full-size round trip
-// costs ~26-36 bps, so small trades must be cheap and winners must be allowed
-// to run. The bot therefore runs two lot types on the same single position:
+// Revision of the draft (dev +$7.54, 202 trades, DD 0.82%). The draft's edge
+// was thin (at 2x fees it lost money) and its cold-start 240-bar blocks made
+// as few as 12-18 trades, below the race window's 20-trade guardrail. This
+// revision widens the edge instead of adding trades for their own sake:
 //
-//   - core lots ($150): entered only on a fresh 20-bar breakout while the slow
-//     trend (EMA 20 above EMA 90) and 30-bar momentum (> +10 bps) agree; each
-//     lot exits at its own take-profit (60 or 120 bps, alternating so half the
-//     lots bank early and half ride the big hourly moves) or a 60 bps stop.
-//   - scalp lots ($120, at most 2 open): entered on a single strong up bar
-//     (> +4 bps) while the fast trend (EMA 8 above EMA 21) is up; each exits
-//     at +18 bps or -10 bps. The small size keeps per-trade price impact near
-//     1 bp, and $120 (not the $100 minimum) keeps every lot sellable: a lot
-//     is worth ~$119.9 right after its buy fills, so a sell of one lot while
-//     others are held never trips the harness's $100 minimum-notional rule.
+//   - core lots ($120, up to 8 open): entered only on a fresh 20-bar breakout
+//     while the slow trend (EMA 20 above EMA 90) and 30-bar momentum (> +10
+//     bps) agree; each lot exits at its own take-profit (140 or 200 bps,
+//     alternating so half the lots bank early and half ride the big hourly
+//     moves) or a 60 bps stop. Wider targets let winners run: the draft's
+//     60/120 bps targets cut winners short while paying the same ~26-36 bps
+//     round-trip cost, so its edge vanished at 2x fees.
+//   - scalp lots ($120, at most 3 open): entered on a single strong up bar
+//     (> +4 bps) while the fast trend (EMA 8 above EMA 21) is up, from bar 11
+//     instead of bar 23 so the bot is active sooner; each exits at +18 bps
+//     or -20 bps (the wider stop keeps lots alive through 1-minute noise).
+//   - smaller $120 core chunks with 8 lots instead of 6 x $150: more lots
+//     can be open at once, so the bot keeps trading while winners run.
 //
-// At most 6 lots are open and at most 1 order is sent per reply, so fills are
-// never double-counted and a sell's proceeds never fund a buy of the same
-// reply. Everything is a pure function of the bars seen so far: no clock, no
-// network, no randomness, so two runs on the same data give identical replies.
+// At most 1 order is sent per reply, so fills are never double-counted and a
+// sell's proceeds never fund a buy of the same reply. A lot is worth ~$119.9
+// right after its buy fills, so a sell of one lot while others are held never
+// trips the harness's $100 minimum-notional rule. Everything is a pure
+// function of the bars seen so far: no clock, no network, no randomness, so
+// two runs on the same data give identical replies.
 //
-// Dev-window behaviour (local grader, --driver process): net PnL +$7.54,
-// 202 trades, max drawdown 0.82%, 0 rejected, guardrails met (see README).
-// Offline replay of the same window gives +$7.57 / 202 trades, i.e. the
-// local harness and the offline model agree to within a few cents.
+// Offline replay of the frozen 24 h dev window (same cost model as the
+// harness: 4 bps fee + 2 bps slippage + pool impact vs bar open depth):
+// net PnL +$20.48, 170 trades, max drawdown 0.98%, 2x-fees PnL +$11.92.
 
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
 const SYMBOL = 'CBBTC';
 
 // --- core (breakout) lots -------------------------------------------------
-const CORE_CHUNK_USDC = 150;
-const CORE_TP_BPS = [60, 120]; // alternating take-profit per core lot
+const CORE_CHUNK_USDC = 120;
+const CORE_TP_BPS = [140, 200]; // alternating take-profit per core lot
 const CORE_SL_BPS = 60;
 const CORE_FAST_EMA = 20;
 const CORE_SLOW_EMA = 90;
 const MOM_LOOKBACK = 30;
 const MOM_MIN_BPS = 10;
 const BREAKOUT_BARS = 20;
-const MAX_LOTS = 6;
+const MAX_LOTS = 8;
 
 // --- scalp lots ------------------------------------------------------------
 const SCALP_CHUNK_USDC = 120;
 const SCALP_TP_BPS = 18;
-const SCALP_SL_BPS = 10;
-const SCALP_MAX_OPEN = 2;
+const SCALP_SL_BPS = 20;
+const SCALP_MAX_OPEN = 3;
 const SCALP_FAST_EMA = 8;
 const SCALP_SLOW_EMA = 21;
 const SCALP_MIN_BAR_BPS = 4;
+const SCALP_GATE = 10; // bars of history before scalp entries may fire
 
 const MAX_SLIPPAGE_BPS = 150;
 
@@ -207,7 +212,7 @@ await runBars({
     }
 
     // 3b. Scalp entry: a strong single up bar while the fast trend is up.
-    if (n > SCALP_SLOW_EMA + 1 && cash >= usdcToUnits(SCALP_CHUNK_USDC)) {
+    if (n > SCALP_GATE && cash >= usdcToUnits(SCALP_CHUNK_USDC)) {
       const openScalps = lots.filter((l) => l.kind === 'scalp').length;
       const fastUp =
         emaScalpFast.value !== null &&
