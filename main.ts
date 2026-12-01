@@ -18,6 +18,15 @@
 //     or -20 bps (the wider stop keeps lots alive through 1-minute noise).
 //   - smaller $120 core chunks with 8 lots instead of 6 x $150: more lots
 //     can be open at once, so the bot keeps trading while winners run.
+//   - idle trade floor: in a flat or falling stretch the trend filters can
+//     go quiet for a long time, and the race window needs at least 20 trades.
+//     If no fill has landed for 40 bars, scalp entries relax: the up-bar
+//     threshold drops from +4 bps to +2 bps and the EMA-up requirement is
+//     dropped, so the bot buys small bounces instead of sitting out a whole
+//     quiet regime. The floor is active until the first fill, too, so the
+//     cold-start bars trade sooner. It costs a little in falling slices but
+//     keeps every cold-start 240-bar slice of the dev window at 21+ trades
+//     (draft: as low as 12).
 //
 // At most 1 order is sent per reply, so fills are never double-counted and a
 // sell's proceeds never fund a buy of the same reply. A lot is worth ~$119.9
@@ -28,7 +37,7 @@
 //
 // Offline replay of the frozen 24 h dev window (same cost model as the
 // harness: 4 bps fee + 2 bps slippage + pool impact vs bar open depth):
-// net PnL +$20.48, 170 trades, max drawdown 0.98%, 2x-fees PnL +$11.92.
+// net PnL +$20.09, 182 trades, max drawdown 0.98%, 2x-fees PnL +$10.95.
 
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
@@ -54,6 +63,11 @@ const SCALP_FAST_EMA = 8;
 const SCALP_SLOW_EMA = 21;
 const SCALP_MIN_BAR_BPS = 4;
 const SCALP_GATE = 10; // bars of history before scalp entries may fire
+// --- idle trade floor ------------------------------------------------------
+// If no fill has landed for this many bars, scalp entries relax (see header).
+const IDLE_BARS = 40;
+const IDLE_RELAX_BPS = 2;
+const IDLE_NO_EMA = true;
 
 const MAX_SLIPPAGE_BPS = 150;
 
@@ -94,6 +108,9 @@ const sellingLotIds = new Set<string>(); // lot ids with a sell still outstandin
 let buySeq = 0;
 let sellSeq = 0;
 let coreLotCount = 0;
+// Index of the bar whose open the latest fill used (-inf until the first
+// fill, so the idle floor is active from the cold start).
+let lastFillBar = -1000000;
 
 const closes: number[] = [];
 const highs: number[] = [];
@@ -116,8 +133,11 @@ await runBars({
   onBatch(state: BarsState, batch: Batch) {
     // 1. Reconcile fills: a filled buy opens a lot at its fill price; a filled
     //    sell closes its lot; a rejected order clears its pending record.
+    //    A fill reported in this batch used this bar's open, whose index is
+    //    closes.length (the bar is pushed below).
     for (const fill of batch.fills) {
       if (fill.symbol !== SYMBOL) continue;
+      if (fill.status === 'filled') lastFillBar = closes.length;
       if (fill.side === 'buy') {
         const pending = pendingBuys.get(fill.client_id);
         pendingBuys.delete(fill.client_id);
@@ -212,6 +232,8 @@ await runBars({
     }
 
     // 3b. Scalp entry: a strong single up bar while the fast trend is up.
+    //     When idle (no fill for IDLE_BARS bars), the up-bar threshold drops
+    //     and the trend requirement is dropped, so quiet regimes still trade.
     if (n > SCALP_GATE && cash >= usdcToUnits(SCALP_CHUNK_USDC)) {
       const openScalps = lots.filter((l) => l.kind === 'scalp').length;
       const fastUp =
@@ -219,7 +241,9 @@ await runBars({
         emaScalpSlow.value !== null &&
         emaScalpFast.value > emaScalpSlow.value;
       const barBps = ((close - closes[n - 2]) / closes[n - 2]) * 10000;
-      if (openScalps < SCALP_MAX_OPEN && fastUp && barBps > SCALP_MIN_BAR_BPS) {
+      const idle = n - 1 - lastFillBar >= IDLE_BARS;
+      const minBarBps = idle ? Math.max(1, SCALP_MIN_BAR_BPS - IDLE_RELAX_BPS) : SCALP_MIN_BAR_BPS;
+      if (openScalps < SCALP_MAX_OPEN && (fastUp || (idle && IDLE_NO_EMA)) && barBps > minBarBps) {
         const clientId = `b${++buySeq}`;
         pendingBuys.set(clientId, { clientId, tpBps: SCALP_TP_BPS, slBps: SCALP_SL_BPS, kind: 'scalp' });
         const order: BuyInput = {
