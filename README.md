@@ -18,7 +18,7 @@ two lot types on its single position:
   trend (EMA 20 above EMA 90) and 30-bar momentum (> +10 bps) agree. Each lot
   exits at its own take-profit (60 or 120 bps, alternating so half the lots
   bank early and half ride the big hourly moves) or a 60 bps stop.
-- **Scalp lots ($100, at most 2 open):** entered on a single strong up bar
+- **Scalp lots ($120, at most 2 open):** entered on a single strong up bar
   (> +4 bps) while the fast trend (EMA 8 above EMA 21) is up; each exits at
   +18 bps or −10 bps. The small size keeps per-trade price impact near 1 bp.
 

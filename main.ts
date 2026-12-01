@@ -9,10 +9,12 @@
 //     trend (EMA 20 above EMA 90) and 30-bar momentum (> +10 bps) agree; each
 //     lot exits at its own take-profit (60 or 120 bps, alternating so half the
 //     lots bank early and half ride the big hourly moves) or a 60 bps stop.
-//   - scalp lots ($100, at most 2 open): entered on a single strong up bar
+//   - scalp lots ($120, at most 2 open): entered on a single strong up bar
 //     (> +4 bps) while the fast trend (EMA 8 above EMA 21) is up; each exits
-//     at +18 bps or -10 bps. Small size keeps the per-trade impact near 1 bp,
-//     so the frequent trades the guardrail needs cost almost nothing.
+//     at +18 bps or -10 bps. The small size keeps per-trade price impact near
+//     1 bp, and $120 (not the $100 minimum) keeps every lot sellable: a lot
+//     is worth ~$119.9 right after its buy fills, so a sell of one lot while
+//     others are held never trips the harness's $100 minimum-notional rule.
 //
 // At most 6 lots are open and at most 1 order is sent per reply, so fills are
 // never double-counted and a sell's proceeds never fund a buy of the same
@@ -38,7 +40,7 @@ const BREAKOUT_BARS = 20;
 const MAX_LOTS = 6;
 
 // --- scalp lots ------------------------------------------------------------
-const SCALP_CHUNK_USDC = 100;
+const SCALP_CHUNK_USDC = 120;
 const SCALP_TP_BPS = 18;
 const SCALP_SL_BPS = 10;
 const SCALP_MAX_OPEN = 2;
@@ -151,6 +153,10 @@ await runBars({
     //    this close. One order per reply keeps fills unambiguous.
     for (const lot of lots) {
       if (sellingLotIds.has(lot.id)) continue;
+      // A sell must be worth at least $100 at the latest close unless it
+      // empties the position: skip a lot that dipped under that line while
+      // other lots are held (its exit is retried once its value recovers).
+      if (lots.length > 1 && state.value(SYMBOL, lot.qty) < usdcToUnits(100)) continue;
       const retBps = ((close - lot.entry) / lot.entry) * 10000;
       if (retBps >= lot.tpBps || retBps <= -lot.slBps) {
         const clientId = `s${++sellSeq}`;
