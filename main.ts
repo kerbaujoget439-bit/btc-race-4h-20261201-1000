@@ -21,8 +21,10 @@
 // reply. Everything is a pure function of the bars seen so far: no clock, no
 // network, no randomness, so two runs on the same data give identical replies.
 //
-// Dev-window behaviour (local grader, --driver process): net PnL about
-// +$9, ~200 trades, max drawdown under 1% (see README).
+// Dev-window behaviour (local grader, --driver process): net PnL +$7.54,
+// 202 trades, max drawdown 0.82%, 0 rejected, guardrails met (see README).
+// Offline replay of the same window gives +$7.57 / 202 trades, i.e. the
+// local harness and the offline model agree to within a few cents.
 
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
